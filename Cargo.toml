@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["crates/bars-core", "crates/bars"]
+members = ["crates/bars-core", "crates/bars", "crates/bars-android"]
 
 [workspace.package]
-version = "0.9.0"
+version = "0.9.1"
 edition = "2024"
 license = "MIT"
 authors = ["Chris Hinkley <chris@hink.xyz>"]
@@ -28,5 +28,6 @@ opt-level = 2
 gpui-pre-linux = { path = "third_party/gpui-pre-linux" }
 # Parakeet also reports how sure it was of each token, and its vocabulary,
 # for learning from corrections, and skips the frames each token covers (TDT
-# durations, as onnx-asr does). See third_party/transcribe-rs-parakeet.patch.
+# durations, as onnx-asr does). It and Canary run on as many threads as Bars
+# says, one graph node at a time. See third_party/transcribe-rs-parakeet.patch.
 transcribe-rs = { path = "third_party/transcribe-rs" }

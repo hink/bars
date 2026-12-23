@@ -16,6 +16,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::num::NonZeroU32;
+use std::ops::Range;
 use std::path::Path;
 use std::sync::OnceLock;
 use std::thread;
@@ -30,6 +31,7 @@ use llama_cpp_2::llama_batch::LlamaBatch;
 use llama_cpp_2::model::LlamaModel;
 use llama_cpp_2::model::params::LlamaModelParams;
 use llama_cpp_2::token::LlamaToken;
+use llama_cpp_2::{LlamaStateSeqFlags, SeqState};
 use once_cell::sync::Lazy;
 use regex::{Captures, Regex};
 
@@ -50,7 +52,8 @@ const DRAFT: usize = 8;
 const AHEAD_CTX: u32 = 1024;
 
 /// The processor can run llama.cpp's CPU code, which on x86-64 is built for
-/// AVX2 (see .cargo/config.toml).
+/// AVX2 (see .cargo/config.toml), and for Android with the dot-product
+/// instructions (see scripts/build-android.sh).
 pub fn supported() -> bool {
     #[cfg(target_arch = "x86_64")]
     {
@@ -59,7 +62,11 @@ pub fn supported() -> bool {
             && std::arch::is_x86_feature_detected!("f16c")
             && std::arch::is_x86_feature_detected!("bmi2")
     }
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(all(target_arch = "aarch64", target_os = "android"))]
+    {
+        std::arch::is_aarch64_feature_detected!("dotprod")
+    }
+    #[cfg(not(any(target_arch = "x86_64", all(target_arch = "aarch64", target_os = "android"))))]
     {
         true
     }
@@ -368,7 +375,7 @@ pub enum PolishStatus {
     /// Unloaded after sitting idle; it loads again on next use.
     Unloaded,
     Failed(String),
-    /// This processor can't run it (no AVX2).
+    /// This processor can't run it (no AVX2; on Android, no dot product).
     Unsupported,
 }
 
@@ -795,8 +802,9 @@ pub struct Model {
     /// A context that read the start of the next prompt (`prepare`). It
     /// borrows `model`, so it's declared, and so dropped, before it.
     ahead: Option<ReadAhead>,
+    /// What every prompt starts with, already read.
+    start: Start,
     model: LlamaModel,
-    threads: i32,
     format: Format,
     /// Guesses ahead (see `complete`): not for a model with recurrent
     /// layers (Qwen3.5), whose state can't be wound back past a wrong guess.
@@ -809,6 +817,16 @@ struct ReadAhead {
     tokens: Vec<LlamaToken>,
     /// Really borrows `Model::model` (see `Model::prepare`).
     ctx: LlamaContext<'static>,
+}
+
+/// The tokens every prompt starts with (Muesli's instructions; none for
+/// Spokenly), and what a context holds after reading them. Reading them
+/// takes longer than most dictations do, so it's done once, when the model
+/// loads, and each context starts from there.
+#[derive(Default)]
+struct Start {
+    tokens: Vec<LlamaToken>,
+    state: Option<SeqState>,
 }
 
 /// What the model wrote (None if it ran out of time or tokens), and how
@@ -828,7 +846,50 @@ impl Model {
             Format::Spokenly => AHEAD_CTX,
             Format::Muesli => AHEAD_CTX + 512,
         };
-        Ok(Model { ahead: None, model, threads: threads() as i32, format, drafts, ahead_ctx })
+        let mut model = Model { ahead: None, start: Start::default(), model, format, drafts, ahead_ctx };
+        model.read_start()?;
+        Ok(model)
+    }
+
+    /// Reads what every prompt starts with, for `fresh` to start from.
+    fn read_start(&mut self) -> anyhow::Result<()> {
+        // Muesli's prompt without app or field is its instructions alone.
+        let tokens = match self.format {
+            Format::Spokenly => return Ok(()),
+            Format::Muesli => self.prompt_tokens(None, None, None).0,
+        };
+        let mut ctx = self.context((tokens.len() as u32).next_multiple_of(256))?;
+        read(&mut ctx, &mut LlamaBatch::new(tokens.len(), 1), &tokens, 0..tokens.len(), None)?;
+        let state = ctx.state_seq_get(0, LlamaStateSeqFlags::empty());
+        drop(ctx);
+        // Without it every prompt is read from its beginning: slower, but
+        // it works.
+        let state = state.inspect_err(|e| log::warn!("polish: can't keep the instructions read: {e}")).ok();
+        self.start = Start { tokens, state };
+        Ok(())
+    }
+
+    /// A new context with room for `n_ctx` tokens that has read the start
+    /// of `prompt`, if that's kept, and how many tokens that was.
+    fn fresh(&self, n_ctx: u32, prompt: &[LlamaToken]) -> anyhow::Result<(LlamaContext<'_>, usize)> {
+        let ctx = self.context(n_ctx)?;
+        let Some(state) = self.start.state.as_ref().filter(|_| prompt.starts_with(&self.start.tokens)) else {
+            return Ok((ctx, 0));
+        };
+        let mut ctx = ctx;
+        match ctx.state_seq_set(state, 0) {
+            Ok(()) => Ok((ctx, self.start.tokens.len())),
+            Err(e) => {
+                // It may have been restored in part: start over.
+                log::warn!("polish: reading the instructions again: {e}");
+                Ok((self.context(n_ctx)?, 0))
+            }
+        }
+    }
+
+    /// Where `prompt` stops being what every prompt starts with.
+    fn start_of(&self, prompt: &[LlamaToken]) -> usize {
+        if prompt.starts_with(&self.start.tokens) { self.start.tokens.len() } else { 0 }
     }
 
     /// The prompt's first part, about where the dictation goes (empty for
@@ -862,22 +923,22 @@ impl Model {
     /// Reads the lines of the next prompt that say where the dictation
     /// goes (app, text around the cursor; Muesli's instructions too) while
     /// the user is still talking, so `rewrite` then only reads the
-    /// dictation. `rewrite` reads its prompt in these same two steps either
+    /// dictation. `rewrite` reads its prompt in these same steps either
     /// way, and uses this only when its prompt starts with exactly these
     /// tokens, so the result is the same to the bit. Returns how many
-    /// tokens it read (none for Spokenly without app or field).
+    /// tokens are read (none for Spokenly without app or field).
     pub fn prepare(&mut self, app: Option<&str>, field: Option<&Surroundings>) -> anyhow::Result<usize> {
         self.ahead = None;
         let (tokens, _) = self.prompt_tokens(None, app, field);
         if tokens.is_empty() {
             return Ok(0);
         }
-        let mut ctx = self.context(self.ahead_ctx)?;
+        let (mut ctx, done) = self.fresh(self.ahead_ctx, &tokens)?;
         let mut batch = LlamaBatch::new(tokens.len(), 1);
-        for (i, t) in tokens.iter().enumerate() {
-            batch.add(*t, i as i32, &[0], false)?;
+        let start = self.start_of(&tokens);
+        for step in [done..start, start.max(done)..tokens.len()] {
+            read(&mut ctx, &mut batch, &tokens, step, None)?;
         }
-        ctx.decode(&mut batch).map_err(|e| anyhow!("{e}"))?;
         // SAFETY: the context borrows `self.model`. It's kept in
         // `self.ahead`, which is dropped before `self.model` (declaration
         // order), and replaced or discarded only while the model lives.
@@ -899,7 +960,10 @@ impl Model {
         // Enough for any faithful rewrite; a runaway gives up.
         let max = tokens * 3 / 2 + 16;
         // About a second more than slow machines take for this much text.
-        let deadline = Instant::now() + Duration::from_millis(1000 + 25 * tokens as u64);
+        let limit = Duration::from_millis(1000 + 25 * tokens as u64);
+        // What the tests compare mustn't depend on how busy the machine is.
+        let limit = if cfg!(test) { Duration::from_secs(600) } else { limit };
+        let deadline = Instant::now() + limit;
         let (lines, prompt) = self.prompt_tokens(Some(text), app, field);
         let mut rewrite = self.complete(&lines, &prompt, max, deadline)?;
         rewrite.text = rewrite.text.map(|t| drop_am_pm(&t));
@@ -907,19 +971,21 @@ impl Model {
     }
 
     fn context(&self, n_ctx: u32) -> anyhow::Result<LlamaContext<'_>> {
+        let threads = threads() as i32;
         let params = LlamaContextParams::default()
             .with_n_ctx(NonZeroU32::new(n_ctx))
             .with_n_batch(n_ctx)
-            .with_n_threads(self.threads)
-            .with_n_threads_batch(self.threads);
+            .with_n_threads(threads)
+            .with_n_threads_batch(threads);
         self.model.new_context(backend()?, params).map_err(|e| anyhow!("{e}"))
     }
 
     /// Greedy completion of `prompt`, up to the end-of-text token, or until
     /// it needs more than `max` tokens or runs past `deadline`. The prompt
-    /// is read in two steps, the context `lines` it starts with and then
-    /// the rest, whether the first was read ahead or not: the same numbers
-    /// either way (one step can round differently and flip a close call).
+    /// is read in steps, what every prompt starts with, the rest of the
+    /// context `lines`, and then the dictation, whether the first ones were
+    /// read ahead or not: the same numbers either way (one step can round
+    /// differently and flip a close call).
     ///
     /// Clean text mostly copies the dictation, so after each token the
     /// tokens that followed its last few in the prompt are guessed to come
@@ -937,26 +1003,22 @@ impl Model {
         // The context read ahead, if it read this prompt's first step and
         // the rest fits; otherwise a new one.
         let ahead = self.ahead.take_if(|a| split > 0 && a.tokens == lines_tokens && need <= a.ctx.n_ctx() as usize);
-        let (mut ctx, read_ahead) = match ahead {
+        let read_ahead = if ahead.is_some() { split } else { 0 };
+        let (mut ctx, done) = match ahead {
             Some(a) => (a.ctx, split),
             // With context lines, the same size as one read ahead (where it
             // fits): the same computation, to the bit.
-            None if split > 0 => (self.context((need as u32).max(self.ahead_ctx).next_multiple_of(256))?, 0),
-            None => (self.context(need.next_multiple_of(256) as u32)?, 0),
+            None if split > 0 => self.fresh((need as u32).max(self.ahead_ctx).next_multiple_of(256), prompt_tokens)?,
+            None => self.fresh(need.next_multiple_of(256) as u32, prompt_tokens)?,
         };
         let vocab = self.model.vocab();
 
         let mut batch = LlamaBatch::new(ctx.n_batch() as usize, 1);
         let last = prompt_tokens.len() - 1;
-        for step in [read_ahead..split, split.max(read_ahead)..prompt_tokens.len()] {
-            if step.is_empty() {
-                continue;
-            }
-            batch.clear();
-            for i in step {
-                batch.add(prompt_tokens[i], i as i32, &[0], i == last)?;
-            }
-            ctx.decode(&mut batch).map_err(|e| anyhow!("{e}"))?;
+        let start = self.start_of(prompt_tokens);
+        let split = split.max(start);
+        for step in [done..start, start.max(done)..split, split.max(done)..prompt_tokens.len()] {
+            read(&mut ctx, &mut batch, prompt_tokens, step, Some(last))?;
         }
         let mut next = argmax(&ctx, batch.n_tokens() - 1);
         let mut pos = prompt_tokens.len() as i32;
@@ -995,10 +1057,30 @@ impl Model {
     }
 }
 
+/// Has the model read `tokens` from `step.start` up to `step.end`, in one
+/// go (nothing if that's empty), to predict what follows the one at `last`.
+fn read(ctx: &mut LlamaContext, batch: &mut LlamaBatch, tokens: &[LlamaToken], step: Range<usize>, last: Option<usize>) -> anyhow::Result<()> {
+    if step.is_empty() {
+        return Ok(());
+    }
+    batch.clear();
+    for i in step {
+        batch.add(tokens[i], i as i32, &[0], Some(i) == last)?;
+    }
+    ctx.decode(batch).map_err(|e| anyhow!("{e}"))
+}
+
 /// Threads to run on: the fast cores, up to eight (more stop helping a
 /// model this small). Physical cores on x86, which has two threads each;
 /// performance cores on Apple Silicon, where waiting on efficiency cores
 /// would slow every step.
+///
+/// Never more than the cores this process may use now, which on Android
+/// changes: all of them while Bars is in front, fewer (six of eight, say)
+/// while another app is, as when dictating. The threads wait for each other
+/// at every step, so with more of them than cores polish takes ten times as
+/// long, and every dictation runs out of time. So this is asked for each
+/// context, not once.
 fn threads() -> usize {
     let logical = thread::available_parallelism().map_or(4, |n| n.get());
     #[cfg(target_os = "macos")]
@@ -1241,6 +1323,7 @@ mod tests {
     }
 
     fn reads_ahead_the_same(mut model: Model) {
+        assert_eq!(model.start.state.is_some(), matches!(model.format, Format::Muesli));
         let cases = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/polish.txt")).unwrap();
         let mut compared = 0;
         for line in cases.lines().filter(|l| !l.trim().is_empty()) {
@@ -1253,6 +1336,11 @@ mod tests {
             for app in [None, Some("Slack")] {
                 let fresh = model.rewrite(&text, app, field.as_ref()).unwrap();
                 assert_eq!(fresh.read_ahead, 0);
+                // Nor does starting from instructions read before.
+                let start = std::mem::take(&mut model.start.state);
+                let whole = model.rewrite(&text, app, field.as_ref()).unwrap();
+                model.start.state = start;
+                assert_eq!(whole.text, fresh.text, "{line:?} in {app:?}, instructions read again");
                 let read = model.prepare(app, field.as_ref()).unwrap();
                 let ahead = model.rewrite(&text, app, field.as_ref()).unwrap();
                 assert_eq!(ahead.read_ahead, read, "{line:?}");

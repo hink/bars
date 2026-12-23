@@ -15,7 +15,9 @@ if command -v flatpak-builder >/dev/null 2>&1; then
         FB="$FB --disable-rofiles-fuse"
     fi
 else
-    FB="flatpak run --command=flatpak-builder org.flatpak.Builder"
+    # Not --command=flatpak-builder: the app's own command sets up the SDK
+    # extensions, and without it cargo isn't found.
+    FB="flatpak run org.flatpak.Builder"
 fi
 $FB --user --install --force-clean --ccache \
     --state-dir=.flatpak-builder build-dir packaging/flatpak/xyz.hink.Bars.yml

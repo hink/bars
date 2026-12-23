@@ -1,0 +1,21 @@
+[package]
+name = "bars-android"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# The Android app's native library (libbars_android.so), loaded by its
+# Kotlin side. Empty on every other platform.
+[lib]
+crate-type = ["cdylib"]
+
+[target.'cfg(target_os = "android")'.dependencies]
+bars-core = { path = "../bars-core" }
+jni = "0.21"
+ndk-context = "0.1"
+android_logger = "0.15"
+log = "0.4"
+serde_json = "1"
+async-channel = "2"
+parking_lot = "0.12"

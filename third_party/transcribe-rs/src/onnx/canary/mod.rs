@@ -106,6 +106,16 @@ impl CanaryModel {
         model_dir: &Path,
         quantization: &super::Quantization,
     ) -> Result<Self, TranscribeError> {
+        Self::load_with_threads(model_dir, quantization, 0)
+    }
+
+    /// Loads the model to run on `threads` threads (0: one per physical
+    /// core). Its decoder is big enough to share out too.
+    pub fn load_with_threads(
+        model_dir: &Path,
+        quantization: &super::Quantization,
+        threads: usize,
+    ) -> Result<Self, TranscribeError> {
         if !model_dir.exists() {
             return Err(TranscribeError::ModelNotFound(model_dir.to_path_buf()));
         }
@@ -118,18 +128,18 @@ impl CanaryModel {
             "Loading Canary preprocessor from {:?}...",
             preprocessor_path
         );
-        let preprocessor = super::session::create_session(&preprocessor_path)?;
+        let preprocessor = super::session::create_sequential_session(&preprocessor_path, 1)?;
 
         // Encoder and decoder respect quantization
         let encoder_path =
             super::session::resolve_model_path(model_dir, "encoder-model", quantization);
         log::info!("Loading Canary encoder from {:?}...", encoder_path);
-        let encoder = super::session::create_session(&encoder_path)?;
+        let encoder = super::session::create_sequential_session(&encoder_path, threads)?;
 
         let decoder_path =
             super::session::resolve_model_path(model_dir, "decoder-model", quantization);
         log::info!("Loading Canary decoder from {:?}...", decoder_path);
-        let decoder = super::session::create_session(&decoder_path)?;
+        let decoder = super::session::create_sequential_session(&decoder_path, threads)?;
 
         // Vocabulary
         let vocab_path = model_dir.join("vocab.txt");

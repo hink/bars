@@ -36,6 +36,16 @@
     <internet>first-run</internet>
   </requires>
   <releases>
+    <release version="0.9.1" date="2026-12-22">
+      <description>
+        <ul>
+          <li>Long dictations finish sooner with polish on: Muesli's instructions are read once, when the model loads, instead of again for each part of a dictation.</li>
+          <li>Speech models use less of the processor, most noticeably on computers with many cores. Canary is faster too. What they write is the same.</li>
+          <li>A speech model that was unloaded while idle loads again when a dictation starts, not when it ends.</li>
+          <li>Libraries with known security problems are updated (serde_json and url).</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.9.0" date="2026-11-12">
       <description>
         <ul>

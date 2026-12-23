@@ -1,3 +1,44 @@
+--- a/src/onnx/canary/mod.rs
++++ b/src/onnx/canary/mod.rs
+@@ -106,6 +106,16 @@
+         model_dir: &Path,
+         quantization: &super::Quantization,
+     ) -> Result<Self, TranscribeError> {
++        Self::load_with_threads(model_dir, quantization, 0)
++    }
++
++    /// Loads the model to run on `threads` threads (0: one per physical
++    /// core). Its decoder is big enough to share out too.
++    pub fn load_with_threads(
++        model_dir: &Path,
++        quantization: &super::Quantization,
++        threads: usize,
++    ) -> Result<Self, TranscribeError> {
+         if !model_dir.exists() {
+             return Err(TranscribeError::ModelNotFound(model_dir.to_path_buf()));
+         }
+@@ -118,18 +128,18 @@
+             "Loading Canary preprocessor from {:?}...",
+             preprocessor_path
+         );
+-        let preprocessor = super::session::create_session(&preprocessor_path)?;
++        let preprocessor = super::session::create_sequential_session(&preprocessor_path, 1)?;
+ 
+         // Encoder and decoder respect quantization
+         let encoder_path =
+             super::session::resolve_model_path(model_dir, "encoder-model", quantization);
+         log::info!("Loading Canary encoder from {:?}...", encoder_path);
+-        let encoder = super::session::create_session(&encoder_path)?;
++        let encoder = super::session::create_sequential_session(&encoder_path, threads)?;
+ 
+         let decoder_path =
+             super::session::resolve_model_path(model_dir, "decoder-model", quantization);
+         log::info!("Loading Canary decoder from {:?}...", decoder_path);
+-        let decoder = super::session::create_session(&decoder_path)?;
++        let decoder = super::session::create_sequential_session(&decoder_path, threads)?;
+ 
+         // Vocabulary
+         let vocab_path = model_dir.join("vocab.txt");
 --- a/src/onnx/parakeet/mod.rs
 +++ b/src/onnx/parakeet/mod.rs
 @@ -82,6 +82,15 @@
@@ -16,7 +57,7 @@
  pub struct ParakeetModel {
      encoder: Session,
      decoder_joint: Session,
-@@ -89,6 +98,7 @@
+@@ -89,18 +98,30 @@
      vocab: Vec<String>,
      blank_idx: i32,
      vocab_size: usize,
@@ -24,7 +65,33 @@
  }
  
  impl ParakeetModel {
-@@ -125,9 +135,20 @@
+     pub fn load(model_dir: &Path, quantization: &Quantization) -> Result<Self, TranscribeError> {
++        Self::load_with_threads(model_dir, quantization, 0)
++    }
++
++    /// Loads the model to run on `threads` threads (0: one per physical
++    /// core). Only the encoder is big enough to share out: the decoder runs
++    /// once per token, for a fraction of a millisecond.
++    pub fn load_with_threads(
++        model_dir: &Path,
++        quantization: &Quantization,
++        threads: usize,
++    ) -> Result<Self, TranscribeError> {
+         let encoder_path = session::resolve_model_path(model_dir, "encoder-model", quantization);
+         let decoder_path =
+             session::resolve_model_path(model_dir, "decoder_joint-model", quantization);
+         let preprocessor_path = model_dir.join("nemo128.onnx");
+ 
+-        let encoder = session::create_session(&encoder_path)?;
+-        let decoder_joint = session::create_session(&decoder_path)?;
+-        let preprocessor = session::create_session(&preprocessor_path)?;
++        let encoder = session::create_sequential_session(&encoder_path, threads)?;
++        let decoder_joint = session::create_sequential_session(&decoder_path, 1)?;
++        let preprocessor = session::create_sequential_session(&preprocessor_path, 1)?;
+ 
+         let vocab_path = model_dir.join("vocab.txt");
+         let (vocab, blank_idx) = load_vocab(&vocab_path)?;
+@@ -125,9 +146,20 @@
              vocab,
              blank_idx,
              vocab_size,
@@ -45,7 +112,7 @@
      /// Default leading silence in milliseconds.
      const DEFAULT_LEADING_SILENCE_MS: u32 = 250;
  
-@@ -333,6 +354,7 @@
+@@ -333,6 +365,7 @@
          let mut prev_state = self.create_decoder_state()?;
          let mut tokens = Vec::new();
          let mut timestamps = Vec::new();
@@ -53,7 +120,7 @@
  
          let mut t = 0;
          let mut emitted_tokens = 0;
-@@ -352,6 +374,15 @@
+@@ -352,6 +385,15 @@
              } else {
                  vocab_logits_slice
              };
@@ -69,7 +136,7 @@
  
              let token = vocab_logits
                  .iter()
-@@ -361,18 +392,29 @@
+@@ -361,18 +403,29 @@
                  .unwrap_or(self.blank_idx);
  
              if token != self.blank_idx {
@@ -100,3 +167,22 @@
          Ok((tokens, timestamps))
      }
  
+--- a/src/onnx/session.rs
++++ b/src/onnx/session.rs
+@@ -209,6 +209,16 @@
+     build_session(path, Some(num_threads), true)
+ }
+ 
++/// Create an ONNX session that runs the graph's nodes one after another, each
++/// on up to `num_threads` threads (0: one per physical core).
++///
++/// Bars: `create_session` gives every session a second pool of threads to run
++/// nodes side by side, which these models have little use for: the threads
++/// mostly wait, busily, for each other.
++pub fn create_sequential_session(path: &Path, num_threads: usize) -> Result<Session, ort::Error> {
++    build_session(path, Some(num_threads), false)
++}
++
+ /// Resolve a model file path for the requested quantization level.
+ ///
+ /// Looks for `{name}.{suffix}.onnx` based on the quantization variant,

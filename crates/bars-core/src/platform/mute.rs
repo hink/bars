@@ -278,6 +278,15 @@ mod tests {
         fake.apps.lock().unwrap().clone()
     }
 
+    /// Waits for what the mute thread does, however busy the machine is.
+    fn until(what: &str, done: impl Fn() -> bool) {
+        let started = Instant::now();
+        while !done() {
+            assert!(started.elapsed() < Duration::from_secs(30), "never happened: {what}");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     #[test]
     fn mutes_what_plays_and_unmutes_only_that() {
         let fake = Fake::default();
@@ -292,20 +301,21 @@ mod tests {
         });
         let muter = Muter { tx };
 
-        muter.mute(Duration::from_millis(50));
-        thread::sleep(Duration::from_millis(20));
-        assert!(!state(&fake)[0].1, "not before the sound has played");
-        thread::sleep(Duration::from_millis(100));
+        let sound = Duration::from_millis(50);
+        let asked = Instant::now();
+        muter.mute(sound);
+        until("music is muted", || state(&fake)[0].1);
+        assert!(asked.elapsed() >= sound, "not before the sound has played");
         assert_eq!(state(&fake), [("music".into(), true), ("muted already".into(), true)]);
-        assert_eq!(read(&file), Some(vec![Muted { id: "music".into(), volume: None }]));
+        // (Written down just after.)
+        until("it's written down", || read(&file) == Some(vec![Muted { id: "music".into(), volume: None }]));
         // An app that starts playing meanwhile is muted too.
         fake.apps.lock().unwrap().push(("video".into(), false));
-        thread::sleep(REFRESH_EVERY + Duration::from_millis(100));
-        assert!(state(&fake)[2].1);
+        until("video is muted", || state(&fake)[2].1);
 
         muter.restore();
+        until("nothing is left to unmute", || !file.exists());
         assert_eq!(state(&fake), [("music".into(), false), ("muted already".into(), true), ("video".into(), false)]);
-        assert_eq!(read(&file), None, "nothing left to unmute");
         // Restoring with nothing muted does nothing.
         muter.restore();
         drop(muter);
@@ -337,15 +347,13 @@ mod tests {
             let (file, backend) = (file.clone(), fake.clone());
             move || run_with(rx, &file, Box::new(backend), Duration::from_millis(50))
         });
-        thread::sleep(Duration::from_millis(120));
         // What's running is unmuted; the rest stays written down.
+        until("only the browser is left", || read(&file) == Some(vec![later.clone()]));
         assert_eq!(state(&fake), [("music".into(), false)]);
-        assert_eq!(read(&file), Some(vec![later]));
         // The browser starts, still muted from before.
         fake.apps.lock().unwrap().push(("browser".into(), true));
-        thread::sleep(Duration::from_millis(150));
+        until("nothing is left to unmute", || !file.exists());
         assert_eq!(state(&fake)[1], ("browser".into(), false));
-        assert!(!file.exists());
         drop(tx);
         worker.join().unwrap();
     }

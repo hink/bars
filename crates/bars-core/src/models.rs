@@ -334,10 +334,15 @@ pub(crate) fn http_agent() -> ureq::Agent {
         .timeout_resolve(Some(Duration::from_secs(30)))
         .timeout_connect(Some(Duration::from_secs(30)))
         .timeout_recv_response(Some(Duration::from_secs(30)))
-        // The system's trusted certificates, not just Mozilla's bundled list.
+        // The system's trusted certificates, not just Mozilla's bundled list
+        // (except on Android: see Cargo.toml).
         .tls_config(
             ureq::tls::TlsConfig::builder()
-                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                .root_certs(if cfg!(target_os = "android") {
+                    ureq::tls::RootCerts::WebPki
+                } else {
+                    ureq::tls::RootCerts::PlatformVerifier
+                })
                 .build(),
         )
         .build()
