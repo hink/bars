@@ -26,6 +26,12 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # Pinned: from 1.100 on, Cargo puts build scripts' output somewhere else, and
+  # ort-sys 2.0.0-rc.13 then fails to build on Windows (its DirectML.dll goes
+  # next to the program). ort 2.0.0-rc.15 knows the new place, but comes with
+  # a newer ONNX Runtime. A pinned version also keeps a new Rust from breaking
+  # a release.
+  RUST_VERSION: "1.99.1"
 
 jobs:
   linux:
@@ -42,7 +48,7 @@ jobs:
             libxcb1-dev libvulkan-dev libssl-dev libzstd-dev
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # the "stable" branch
         with:
-          toolchain: stable
+          toolchain: ${{ env.RUST_VERSION }}
           components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # A dependency update can move past the version a [patch] in Cargo.toml
@@ -95,7 +101,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # the "stable" branch
         with:
-          toolchain: stable
+          toolchain: ${{ env.RUST_VERSION }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo build -p bars --locked
       # The unit tests of both crates (not the examples, which nothing
