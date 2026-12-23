@@ -106,7 +106,11 @@ fn read_focus(field_chars: Option<usize>) -> Focus {
     {
         super::linux::atspi::read_focus(field_chars)
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+    #[cfg(target_os = "android")]
+    {
+        super::android::host().map(|h| h.focus(field_chars)).unwrap_or_default()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux", target_os = "android")))]
     {
         let _ = field_chars;
         Focus::default()
@@ -172,6 +176,7 @@ fn coding_agent(focus: &Focus) -> Option<Agent> {
 
 /// Which agent a process is, from its executable name and arguments
 /// (`node .../claude`, `bun .../codex.js`).
+#[cfg_attr(target_os = "android", allow(dead_code))]
 pub(super) fn agent_from_process(name: &str, args: impl Fn() -> Vec<String>) -> Option<Agent> {
     let stem = |s: &str| {
         let file = s.rsplit(['/', '\\']).next().unwrap_or(s).to_ascii_lowercase();

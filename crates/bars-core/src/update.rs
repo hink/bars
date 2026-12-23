@@ -17,6 +17,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
+#[cfg_attr(target_os = "android", allow(unused_imports))]
 use anyhow::{Context, anyhow};
 use semver::Version;
 use serde::Deserialize;
@@ -116,6 +117,12 @@ fn installed_app() -> bool {
         exe.parent().is_some_and(|dir| dir.ends_with("Contents/MacOS"))
             && exe.ancestors().nth(3).is_some_and(|app| app.extension().is_some_and(|e| e == "app"))
     })
+}
+
+/// The Android app updates through its store or APK, not by itself.
+#[cfg(target_os = "android")]
+fn installed_app() -> bool {
+    false
 }
 
 #[cfg(target_os = "windows")]

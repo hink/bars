@@ -232,6 +232,18 @@ without glibc/FUSE issues, updates incrementally, and the code runs natively.
 ONNX Runtime is linked statically and rendering uses Vulkan, so there's no
 performance penalty.
 
+### Android (in development)
+
+A floating bubble next to the phone's own keyboard: tap it to dictate into
+the field you're in. It isn't part of the releases yet.
+
+```sh
+./scripts/build-android.sh               # debug APK; the script says what it needs
+```
+
+The Rust core is the desktop app's (`crates/bars-core`), reached over JNI
+(`crates/bars-android`). Text goes in through an accessibility service.
+
 ## Releases
 
 `.github/workflows/release.yml` builds every platform when a `v*` tag is
@@ -296,11 +308,14 @@ crates/bars-core   engine, audio, hotkeys, text injection, config, history
                       + typing), paste.rs (paste-and-confirm, shared),
                       focus.rs (focused app and field text), mute.rs
                       (muting other audio while dictating)
+crates/bars-android  the Android app's native library (JNI; empty on other platforms)
+android/           the Android app: bubble, accessibility service, onboarding (Kotlin, Compose)
 crates/bars        GPUI app: tray, overlay pill, settings window
   src/overlay_native.rs  Windows/macOS pill: click-through, active screen, blur (macOS)
   src/ipc_*.rs          single instance + CLI (D-Bus on Linux, local socket elsewhere)
 third_party/        gpui-pre-linux with a Wayland frame-waker fix, and
-                    transcribe-rs reporting Parakeet's token confidences
+                    transcribe-rs reporting Parakeet's token confidences and
+                    running on as many threads as Bars says
                     (see the .patch files)
 packaging/          .desktop, AppStream, icons (from artwork/), udev rule, Flatpak manifest, macOS Info.plist and icon,
                     Windows icon (scripts/windows-icon.py; embedded in bars.exe with its version by crates/bars/build.rs)

@@ -7,12 +7,25 @@ use std::sync::OnceLock;
 pub const APP_ID: &str = "xyz.hink.Bars";
 pub const APP_DIR: &str = "bars";
 
+/// Where settings and data go when the platform has no XDG-style folders
+/// (Android: the app's files folder). Set once, before anything is read.
+static BASE: OnceLock<PathBuf> = OnceLock::new();
+
+pub fn set_base_dir(dir: PathBuf) {
+    if BASE.set(dir).is_err() {
+        log::warn!("paths: base folder already set");
+    }
+}
+
 fn ensure(dir: PathBuf) -> PathBuf {
     let _ = std::fs::create_dir_all(&dir);
     dir
 }
 
 pub fn config_dir() -> PathBuf {
+    if let Some(base) = BASE.get() {
+        return ensure(base.join("config"));
+    }
     ensure(
         dirs::config_dir()
             .unwrap_or_else(|| PathBuf::from("."))
@@ -21,6 +34,9 @@ pub fn config_dir() -> PathBuf {
 }
 
 pub fn data_dir() -> PathBuf {
+    if let Some(base) = BASE.get() {
+        return ensure(base.join("data"));
+    }
     ensure(
         dirs::data_dir()
             .unwrap_or_else(|| PathBuf::from("."))

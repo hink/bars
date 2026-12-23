@@ -7,5 +7,13 @@
 /packaging/macos/dmg-background.tiff
 /.dmgbuild
 
+# Android: Gradle's output, and the Rust core scripts/build-android.sh builds
+/android/.gradle
+/android/.kotlin
+/android/build
+/android/app/build
+/android/local.properties
+/android/app/src/main/jniLibs
+
 # Reference binaries for research (not ours to commit)
 /.ref

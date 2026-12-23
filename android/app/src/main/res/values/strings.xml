@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Bars</string>
+    <string name="a11y_summary">Talk instead of typing: a microphone bubble above your keyboard</string>
+    <string name="a11y_description">Bars shows a microphone bubble above your keyboard. Hold it and talk, and Bars types what you said where your cursor is.\n\nTo do that, Bars sees which text box is focused, reads the text around the cursor (so your words fit in, with the right spaces and capitals) and puts text into it.\n\nSpeech is turned into text on this phone. Bars doesn\'t save what\'s on your screen or send it anywhere.</string>
+</resources>

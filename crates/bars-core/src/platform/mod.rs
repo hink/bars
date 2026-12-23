@@ -2,6 +2,8 @@
 //! text insertion and permission checks. Windows/macOS implementations slot
 //! in next to `linux` without touching the controller or UI.
 
+#[cfg(target_os = "android")]
+pub mod android;
 #[cfg(target_os = "linux")]
 pub mod linux;
 #[cfg(target_os = "macos")]
@@ -13,6 +15,8 @@ mod native_doctor;
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 pub mod native_inject;
 pub mod paste;
+// Finds coding agents in terminals, which phones don't have.
+#[cfg_attr(target_os = "android", allow(dead_code, unused_imports))]
 mod procs;
 pub mod requirements;
 #[cfg(target_os = "windows")]
@@ -45,9 +49,13 @@ pub fn doctor_report() -> String {
     {
         linux::doctor::report()
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     {
         native_doctor::report()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    {
+        String::new()
     }
 }
 
@@ -425,7 +433,11 @@ impl Injector {
         {
             self.inner.has_keyboard()
         }
-        #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+        #[cfg(target_os = "android")]
+        {
+            android::host().is_some()
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos", target_os = "android")))]
         {
             false
         }
@@ -445,7 +457,19 @@ impl Injector {
         {
             self.inner.insert(pieces, cfg, on_unread)
         }
-        #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+        // One piece: pieces are only for terminal coding agents.
+        #[cfg(target_os = "android")]
+        {
+            let _ = cfg;
+            let host = android::host().ok_or_else(|| anyhow::anyhow!("Bars isn't turned on in Accessibility settings"))?;
+            if host.insert(&pieces.concat()) {
+                Ok(Inserted::Landed)
+            } else {
+                on_unread();
+                Ok(Inserted::NotRead)
+            }
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos", target_os = "android")))]
         {
             let _ = (pieces, cfg, on_unread);
             anyhow::bail!("text insertion is not implemented on this platform yet")
@@ -460,7 +484,13 @@ impl Injector {
         {
             cfg.method == crate::config::InsertMethod::Type
         }
-        #[cfg(not(target_os = "macos"))]
+        // No keys: dictation starts and stops on the screen.
+        #[cfg(target_os = "android")]
+        {
+            let _ = cfg;
+            false
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "android")))]
         {
             let _ = cfg;
             true
@@ -472,7 +502,14 @@ impl Injector {
         {
             self.inner.copy_only(text)
         }
-        #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+        #[cfg(target_os = "android")]
+        {
+            match android::host() {
+                Some(host) if host.copy(text) => Ok(()),
+                _ => anyhow::bail!("the clipboard isn't available"),
+            }
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos", target_os = "android")))]
         {
             let _ = text;
             anyhow::bail!("clipboard is not implemented on this platform yet")

@@ -19,11 +19,8 @@ chrono = { version = "0.4", features = ["serde"] }
 regex = "1"
 once_cell = "1"
 num_cpus = "1"
-cpal = { version = "0.18", features = ["pulseaudio"] }
-# platform-verifier: trust the OS certificate store (like browsers do), so
-# downloads work behind TLS-inspecting proxies and antivirus whose root
-# certificates are installed system-wide.
-ureq = { version = "3", default-features = false, features = ["rustls", "gzip", "platform-verifier"] }
+cpal = "0.18"
+ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
 sha2 = "0.10"
 semver = "1"
 transcribe-rs = { version = "0.3.12", features = ["onnx"] }
@@ -35,7 +32,20 @@ llama-cpp-sys-2 = { version = "0.1.159", default-features = false }
 [dev-dependencies]
 env_logger = "0.11"
 
+# platform-verifier: trust the OS certificate store (like browsers do), so
+# downloads work behind TLS-inspecting proxies and antivirus whose root
+# certificates are installed system-wide. On Android it would need the app's
+# Java side set up first; Mozilla's list (in "rustls") does there.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+ureq = { version = "3", default-features = false, features = ["platform-verifier"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+# The only ONNX Runtime that ort ships for Android is built with NNAPI (which
+# Bars doesn't use: speech runs on the CPU, as everywhere else).
+ort = { version = "2.0.0-rc.12", default-features = false, features = ["nnapi"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
+cpal = { version = "0.18", features = ["pulseaudio"] }
 evdev = "0.13"
 xkbcommon = { version = "0.9", default-features = false }
 wl-clipboard-rs = "0.9"
