@@ -103,14 +103,25 @@ pub struct ParakeetModel {
 
 impl ParakeetModel {
     pub fn load(model_dir: &Path, quantization: &Quantization) -> Result<Self, TranscribeError> {
+        Self::load_with_threads(model_dir, quantization, 0)
+    }
+
+    /// Loads the model to run on `threads` threads (0: one per physical
+    /// core). Only the encoder is big enough to share out: the decoder runs
+    /// once per token, for a fraction of a millisecond.
+    pub fn load_with_threads(
+        model_dir: &Path,
+        quantization: &Quantization,
+        threads: usize,
+    ) -> Result<Self, TranscribeError> {
         let encoder_path = session::resolve_model_path(model_dir, "encoder-model", quantization);
         let decoder_path =
             session::resolve_model_path(model_dir, "decoder_joint-model", quantization);
         let preprocessor_path = model_dir.join("nemo128.onnx");
 
-        let encoder = session::create_session(&encoder_path)?;
-        let decoder_joint = session::create_session(&decoder_path)?;
-        let preprocessor = session::create_session(&preprocessor_path)?;
+        let encoder = session::create_sequential_session(&encoder_path, threads)?;
+        let decoder_joint = session::create_sequential_session(&decoder_path, 1)?;
+        let preprocessor = session::create_sequential_session(&preprocessor_path, 1)?;
 
         let vocab_path = model_dir.join("vocab.txt");
         let (vocab, blank_idx) = load_vocab(&vocab_path)?;

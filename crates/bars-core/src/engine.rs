@@ -55,6 +55,7 @@ enum Cmd {
     /// `keep`: only the words heard there (a piece of a longer recording
     /// and the audio around it).
     Transcribe { request: u64, samples: Vec<f32>, rate: u32, keep: Option<Range<usize>>, language: Option<String> },
+    Wake,
     Unload,
 }
 
@@ -106,6 +107,12 @@ impl Engine {
             keep: Some(piece.keep),
             language,
         });
+    }
+
+    /// A dictation started: loads the model again if it was unloaded, while
+    /// the user talks rather than after.
+    pub fn wake(&self) {
+        let _ = self.tx.send(Cmd::Wake);
     }
 
     pub fn unload(&self) {
@@ -237,6 +244,12 @@ impl Worker {
                             });
                         }
                     }
+                }
+                Cmd::Wake => {
+                    // If it can't load, the dictation will say so.
+                    let _ = self.guarded(|w| w.ensure_loaded());
+                    // Not idle now, however long the dictation.
+                    self.last_used = Instant::now();
                 }
                 Cmd::Unload => {
                     if let Some(l) = self.loaded.take() {
@@ -404,18 +417,25 @@ fn join_tokens(text: &str) -> String {
 
 fn load_model(info: &ModelInfo, dir: &Path) -> anyhow::Result<Model> {
     Ok(match info.family {
-        Family::Parakeet => Model::Parakeet(ParakeetModel::load(dir, &Quantization::Int8).map_err(|e| anyhow!("{e}"))?),
+        Family::Parakeet => {
+            Model::Parakeet(ParakeetModel::load_with_threads(dir, &Quantization::Int8, threads()).map_err(|e| anyhow!("{e}"))?)
+        }
         _ => Model::Other(load(info, dir)?),
     })
 }
 
-/// Loads a model by family. ONNX Runtime picks its intra-op thread count
-/// (physical cores) itself.
+/// Threads a speech model runs on: the physical cores, up to eight. With
+/// more it's no faster, for a third more work (measured on 16 cores).
+fn threads() -> usize {
+    num_cpus::get_physical().clamp(1, 8)
+}
+
+/// Loads a model by family.
 pub fn load(info: &ModelInfo, dir: &Path) -> anyhow::Result<Box<dyn SpeechModel + Send>> {
     let q = Quantization::Int8;
     let model: Box<dyn SpeechModel + Send> = match info.family {
-        Family::Parakeet => Box::new(ParakeetModel::load(dir, &q).map_err(|e| anyhow!("{e}"))?),
-        Family::Canary => Box::new(CanaryModel::load(dir, &q).map_err(|e| anyhow!("{e}"))?),
+        Family::Parakeet => Box::new(ParakeetModel::load_with_threads(dir, &q, threads()).map_err(|e| anyhow!("{e}"))?),
+        Family::Canary => Box::new(CanaryModel::load_with_threads(dir, &q, threads()).map_err(|e| anyhow!("{e}"))?),
         Family::Polish => anyhow::bail!("{} is not a speech model", info.name),
     };
     Ok(model)
@@ -447,6 +467,30 @@ mod tests {
         // A word is kept whole by where it begins, even past the end.
         assert_eq!(words_within(&t, &(1.0..1.55)).0, "and watch");
         assert_eq!(words_within(&t, &(f32::NEG_INFINITY..f32::INFINITY)).0, "customers, and watch the");
+    }
+
+    /// Needs a speech model downloaded: `cargo test --release -p bars-core -- --ignored an_unloaded`.
+    #[test]
+    #[ignore]
+    fn an_unloaded_model_loads_when_a_dictation_starts() {
+        let info = models::CATALOG.iter().find(|m| m.is_installed()).expect("no speech model downloaded");
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let engine = Engine::spawn(tx);
+        let status = || loop {
+            if let EngineEvent::Status(s) = rx.recv_timeout(Duration::from_secs(60)).expect("status") {
+                return s;
+            }
+        };
+        engine.select(info.id, 0);
+        assert!(matches!(status(), EngineStatus::Loading(_)));
+        assert!(matches!(status(), EngineStatus::Ready { .. }));
+        engine.wake();
+        engine.unload();
+        // Loaded already: waking it did nothing.
+        assert!(matches!(status(), EngineStatus::Unloaded(_)));
+        engine.wake();
+        assert!(matches!(status(), EngineStatus::Loading(_)));
+        assert!(matches!(status(), EngineStatus::Ready { .. }));
     }
 
     /// Needs Parakeet Ultra downloaded; speaks with macOS's `say`.

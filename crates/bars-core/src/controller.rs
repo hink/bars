@@ -534,6 +534,9 @@ impl Controller {
             if self.start_cue_at.is_some_and(|t| now >= t) {
                 self.start_cue_at = None;
                 if matches!(self.phase, Phase::Recording { .. }) {
+                    // Not before now: other shortcuts would keep an idle
+                    // model from ever being unloaded.
+                    self.engine.wake();
                     if self.cfg.audio.sounds {
                         self.audio.cue(Cue::Start, self.cfg.audio.sound_volume);
                     }
@@ -755,6 +758,7 @@ impl Controller {
             Intent::Lock => {
                 if let Phase::Recording { .. } = self.phase {
                     self.start_cue_at = None;
+                    self.engine.wake();
                     self.set_phase(Phase::Recording { locked: true });
                     let sounds = self.cfg.audio.sounds;
                     if sounds && mute::MUTES_OWN_SOUNDS {

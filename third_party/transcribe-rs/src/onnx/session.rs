@@ -209,6 +209,16 @@ pub fn create_session_with_threads(path: &Path, num_threads: usize) -> Result<Se
     build_session(path, Some(num_threads), true)
 }
 
+/// Create an ONNX session that runs the graph's nodes one after another, each
+/// on up to `num_threads` threads (0: one per physical core).
+///
+/// Bars: `create_session` gives every session a second pool of threads to run
+/// nodes side by side, which these models have little use for: the threads
+/// mostly wait, busily, for each other.
+pub fn create_sequential_session(path: &Path, num_threads: usize) -> Result<Session, ort::Error> {
+    build_session(path, Some(num_threads), false)
+}
+
 /// Resolve a model file path for the requested quantization level.
 ///
 /// Looks for `{name}.{suffix}.onnx` based on the quantization variant,

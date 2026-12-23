@@ -18,6 +18,7 @@ bitflags = { version = "2", features = ["serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 regex = "1"
 once_cell = "1"
+num_cpus = "1"
 cpal = { version = "0.18", features = ["pulseaudio"] }
 # platform-verifier: trust the OS certificate store (like browsers do), so
 # downloads work behind TLS-inspecting proxies and antivirus whose root
