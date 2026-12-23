@@ -12,7 +12,7 @@ android {
         minSdk = 29
         targetSdk = 36
         versionCode = 1
-        versionName = "0.9.0"
+        versionName = "0.9.1"
         // Phones are 64-bit ARM. The Rust core (crates/bars-android) is
         // built into src/main/jniLibs by scripts/build-android.sh.
         ndk {
